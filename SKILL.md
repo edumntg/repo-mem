@@ -7,6 +7,8 @@ description: Git- and AST-anchored local technical memory for AI agents (SQLite 
 
 Query and persist technical invariants, gotchas, decisions, and recipes anchored directly to files, AST symbols, or line ranges—with automatic staleness detection when code changes.
 
+Use `context 'path#symbol'` to scope notes. If `truncated` is true, an oversized record may have been skipped.
+
 ## Commands
 
 1. **Pre-edit context check** (run before modifying a file or module):

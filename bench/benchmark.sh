@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BIN="${1:-./target/release/repo-mem}"
+BIN="${1:-${CARGO_TARGET_DIR:-./target}/release/repo-mem}"
 if [ ! -x "$BIN" ]; then
   cargo build --release --quiet
 fi
@@ -52,23 +52,14 @@ with open(os.path.join(work, "AGENTS_KNOWLEDGE.md"), "w") as f:
 PY
 
 measure() {
-  local label="$1"
-  shift
-  local start end elapsed_ms bytes tokens
-  start=$(date +%s%3N)
-  local out
-  out=$("$@" 2>&1 || true)
-  end=$(date +%s%3N)
-  elapsed_ms=$((end - start))
-  bytes=${#out}
-  tokens=$(( (bytes + 3) / 4 ))
-  printf "%-44s | %6d ms | %8d bytes | ~%7d tokens\n" "$label" "$elapsed_ms" "$bytes" "$tokens"
+  python3 "$(dirname "$0")/measure.py" "$@"
 }
 
 echo "=== repo-mem Before/After Benchmark (181 Repo Memories) ==="
 echo "Metric                                       | Latency   | Output Size    | Est. Tokens (~4B/tok)"
 echo "---------------------------------------------|-----------|----------------|----------------------"
 measure "Before: cat static AGENTS_KNOWLEDGE.md"       cat "$WORKDIR/AGENTS_KNOWLEDGE.md"
+measure "Targeted: grep charge_card" grep -A 2 charge_card "$WORKDIR/AGENTS_KNOWLEDGE.md"
 measure "After:  repo-mem context src/billing.rs"      "$BIN" --repo "$WORKDIR" context src/billing.rs --json
 measure "After:  repo-mem recall 'Stripe cents'"       "$BIN" --repo "$WORKDIR" recall --query "Stripe cents charge_card" --limit 3 --budget-tokens 200 --json
 measure "After:  repo-mem audit (181 memories)"        "$BIN" --repo "$WORKDIR" audit --json

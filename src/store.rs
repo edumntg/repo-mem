@@ -251,6 +251,7 @@ impl MemoryStore {
         Ok(verify_record(&self.repo_root, rec, None, &mut cache))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_memory(
         &self,
         id: &str,
@@ -400,8 +401,7 @@ impl MemoryStore {
         )
     }
 
-    /// Retrieve all memories anchored to a specific file, directory prefix, or symbol inside that path,
-    /// plus global (`anchor_kind = 'none'`) invariants if space remains.
+    /// Resolve paths literally, with a bare-symbol fallback when no path matches.
     pub fn context_for_target(
         &self,
         target: &str,
@@ -414,29 +414,46 @@ impl MemoryStore {
             None => (target, None),
         };
         let norm_path = normalize_rel_path(&self.repo_root, file_part.trim_end_matches('/'));
-        let dir_prefix = format!("{}/%", norm_path);
+        if sym_filter == Some("") {
+            bail!("Expected a symbol after '#'");
+        }
+        let is_root = norm_path.is_empty() || norm_path == ".";
+        // instr performs literal, case-sensitive prefix matching, even for '%' and '_'.
+        let dir_prefix = format!("{}/", norm_path);
+        let allow_bare = sym_filter.is_none()
+            && !target.contains('/')
+            && !self.repo_root.join(&norm_path).exists();
 
         let mut stmt = self.conn.prepare(
             "SELECT id, kind, title, body, tags, anchor_raw, anchor_kind, file_path, symbol_id,
                     start_line, end_line, sig_hash, content_hash, recorded_signature, git_commit, updated_at
              FROM memories
-             WHERE file_path = ?1 OR file_path LIKE ?2 OR symbol_id = ?3
-             ORDER BY updated_at DESC",
+             WHERE ?3 OR file_path = ?1 OR instr(file_path, ?2) = 1
+                OR (?4 AND symbol_id = ?1 AND NOT EXISTS (
+                     SELECT 1 FROM memories WHERE file_path = ?1 OR instr(file_path, ?2) = 1
+                ))
+             ORDER BY updated_at DESC, id ASC",
         )?;
-        let rows = stmt.query_map(
-            params![norm_path, dir_prefix, sym_filter.unwrap_or(&norm_path)],
-            |r| Ok((row_to_record(r)?, None)),
-        )?;
+        let rows = stmt.query_map(params![norm_path, dir_prefix, is_root, allow_bare], |r| {
+            Ok((row_to_record(r)?, None))
+        })?;
         let mut candidates: Vec<(MemoryRecord, Option<f64>)> =
             rows.collect::<rusqlite::Result<Vec<_>>>()?;
 
         if let Some(sf) = sym_filter {
-            candidates.retain(|(rec, _)| rec.symbol_id == sf || rec.symbol_id.ends_with(sf));
+            candidates.retain(|(rec, _)| {
+                rec.symbol_id == sf
+                    || rec
+                        .symbol_id
+                        .strip_suffix(sf)
+                        .is_some_and(|prefix| prefix.ends_with('.') || prefix.ends_with("::"))
+            });
         }
 
         self.filter_and_budget(candidates, None, None, fresh_only, false, limit, budget_tokens)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn filter_and_budget(
         &self,
         candidates: Vec<(MemoryRecord, Option<f64>)>,
@@ -473,7 +490,7 @@ impl MemoryStore {
         }
 
         let total_matches = verified_all.len();
-        let max_bytes = budget_tokens.saturating_mul(4).max(128);
+        let max_bytes = budget_tokens.saturating_mul(4);
         let mut used_bytes = 0usize;
         let mut truncated = false;
         let mut selected = Vec::new();
@@ -483,13 +500,13 @@ impl MemoryStore {
                 truncated = true;
                 break;
             }
-            let est_item_bytes =
-                vm.title.len() + vm.body.len() + vm.anchor.len() + vm.kind.len() + 48;
-            if !selected.is_empty() && used_bytes + est_item_bytes > max_bytes {
+            // Charge the serialized record including tags, escaping and stale diagnostics.
+            let bytes = serde_json::to_vec(&vm)?.len() + usize::from(!selected.is_empty());
+            if bytes > max_bytes - used_bytes {
                 truncated = true;
-                break;
+                continue;
             }
-            used_bytes += est_item_bytes;
+            used_bytes += bytes;
             selected.push(vm);
         }
 

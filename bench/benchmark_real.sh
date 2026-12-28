@@ -2,15 +2,15 @@
 set -euo pipefail
 
 # Real-world open-source benchmark against BurntSushi/ripgrep (https://github.com/BurntSushi/ripgrep)
-BIN="${1:-./target/release/repo-mem}"
+BIN="${1:-${CARGO_TARGET_DIR:-./target}/release/repo-mem}"
 REPO_URL="https://github.com/BurntSushi/ripgrep.git"
-WORKDIR="/tmp/bench-repomem-ripgrep"
+WORKDIR=$(mktemp -d)
+trap 'rm -rf "$WORKDIR"' EXIT
 
 if [ ! -x "$BIN" ]; then
   cargo build --release --quiet
 fi
 
-rm -rf "$WORKDIR"
 git clone --depth 20 --quiet "$REPO_URL" "$WORKDIR"
 
 # Seed 40 real AST-symbol and file-anchored memories across BurntSushi/ripgrep crates
@@ -60,17 +60,7 @@ for root_dir, _, files in os.walk(os.path.join(work, "crates")):
 PY
 
 measure() {
-  local label="$1"
-  shift
-  local start end elapsed_ms bytes tokens
-  start=$(date +%s%3N)
-  local out
-  out=$("$@" 2>&1 || true)
-  end=$(date +%s%3N)
-  elapsed_ms=$((end - start))
-  bytes=${#out}
-  tokens=$(( (bytes + 3) / 4 ))
-  printf "%-46s | %6d ms | %8d bytes | ~%7d tokens\n" "$label" "$elapsed_ms" "$bytes" "$tokens"
+  python3 "$(dirname "$0")/measure.py" "$@"
 }
 
 echo "=== repo-mem Real-World Open-Source Benchmark (BurntSushi/ripgrep) ==="
@@ -79,6 +69,7 @@ echo "Metric                                         | Latency   | Output Size  
 echo "-----------------------------------------------|-----------|----------------|----------------------"
 measure "Before: cat README.md + GUIDE.md + FAQ.md"      cat "$WORKDIR/README.md" "$WORKDIR/GUIDE.md" "$WORKDIR/FAQ.md"
 measure "Before: cat crates/searcher/.../mod.rs"         cat "$WORKDIR/crates/searcher/src/searcher/mod.rs"
+measure "Targeted: grep search_slice" grep -n -A 8 search_slice "$WORKDIR/crates/searcher/src/searcher/mod.rs"
 measure "After:  repo-mem context searcher/mod.rs"       "$BIN" --repo "$WORKDIR" context crates/searcher/src/searcher/mod.rs --json
 measure "After:  repo-mem recall 'UTF-16 transcoding'"   "$BIN" --repo "$WORKDIR" recall --query "UTF-16 transcoding search_slice" --limit 2 --budget-tokens 200 --json
 measure "After:  repo-mem audit (40 real AST/file anchors)" "$BIN" --repo "$WORKDIR" audit --json
@@ -87,5 +78,4 @@ measure "After:  repo-mem audit (40 real AST/file anchors)" "$BIN" --repo "$WORK
 git -C "$WORKDIR" checkout --quiet HEAD~15
 echo ""
 echo "--- Live Staleness Audit After Checking Out Historical Commit HEAD~15 ---"
-("$BIN" --repo "$WORKDIR" audit --json || true) | python3 -c 'import sys, json; d = json.load(sys.stdin); print("total={} fresh={} stale={}".format(d["total"], d["fresh"], d["stale"]))'
-rm -rf "$WORKDIR"
+("$BIN" --repo "$WORKDIR" audit --json || [[ $? == 2 ]]) | python3 -c 'import sys, json; d = json.load(sys.stdin); print("total={} fresh={} stale={}".format(d["total"], d["fresh"], d["stale"]))'
