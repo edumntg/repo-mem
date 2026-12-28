@@ -16,39 +16,30 @@ AI coding agents suffer from a severe memory paradox across sessions, subagents,
 
 ## The Solution
 
-`repo-mem` is a single static-friendly Rust binary (~10–15 ms latency, zero external services, bundled SQLite WAL + FTS5 BM25 + `tree-sitter` AST hashing):
+`repo-mem` is a single static-friendly Rust binary (zero external services, bundled SQLite WAL + FTS5 BM25 + `tree-sitter` AST hashing):
 
 - **AST Symbol-Level Anchoring (`file.rs#SymbolId`):** Hashes only the anchored AST symbol's signature and body (Rust, Python, JS/TS/TSX, Go). Editing *other* functions in the same file keeps the memory **`stale: false`**, whereas modifying or deleting the anchored symbol immediately flags **`stale: true`** with the exact reason (`symbol_signature_changed`, `symbol_body_changed`, `symbol_deleted`, `file_deleted`, `lines_changed`) and current signature.
-- **Sub-15ms BM25 Recall & Pre-Edit Briefing (`recall`, `context`):** Retrieve only relevant memories for a query or target file/directory under a strict `--budget-tokens` cap without cutting mid-record.
+- **BM25 Recall & Pre-Edit Briefing (`recall`, `context`):** Retrieve only relevant memories for a query or target file/directory within a `--budget-tokens` record budget without cutting mid-record.
 - **Full Lifecycle & Move Tracking (`update --reanchor`, `mv`, `delete`, `audit`):** Re-point anchors cleanly when files are moved/renamed, re-verify stale memories once checked, and audit repo-wide memory freshness (`exit 0` fresh, `exit 2` stale).
 - **Git-Friendly JSONL Sync (`export`, `import`):** Version-control shared agent memories in `.repo-mem/memories.jsonl` without binary SQLite merge conflicts.
 
-## Benchmarks (Before vs. After)
+## Current behavior
 
-### 1. Real-World Open-Source Benchmark (`BurntSushi/ripgrep`)
+`context path#symbol` now checks both the path and the symbol. Directory prefixes are literal, including `_` and `%`. Qualified suffixes respect `.` and `::` boundaries. Use `context .` for the whole repository.
 
-Measured using [`bench/benchmark_real.sh`](./bench/benchmark_real.sh) against [`BurntSushi/ripgrep`](https://github.com/BurntSushi/ripgrep) (commit `496a9db`) with 40 real AST-symbol and file-anchored memories across `crates/`:
+`--budget-tokens` uses four bytes per estimated token for serialized records, including escaped text and tags. An oversized record is skipped even in first place. Check `truncated` before interpreting an empty result. Freshness tracks the anchor itself, so changes in dependencies still need review.
 
-| Operation | Before (Static Docs / File Read) | After (`repo-mem`) | Token Savings |
-| --- | --- | --- | --- |
-| Read project docs (`cat README + GUIDE + FAQ` vs `recall 'UTF-16 transcoding'`) | 6 ms, ~26,517 tokens | **19 ms, ~118 tokens** | **99.6% fewer tokens (224.7x)** |
-| Pre-edit context on `crates/searcher/.../mod.rs` (`cat` vs `context`) | 8 ms, ~10,921 tokens | **17 ms, ~197 tokens** | **98.2% fewer tokens (55.4x)** |
-| Full-repo live AST/file staleness audit (40 anchors) | — | **15 ms, ~16 tokens** | Detects exact `6` stale / `34` fresh across `HEAD~15..HEAD` |
+**Verification** · 5 tests passed on macOS and Linux. [Regression cases](tests/reliability.rs) · [CI runs](https://github.com/edumntg/repo-mem/actions/workflows/test.yml)
 
-### 2. Static `AGENTS.md` Knowledge Dump Benchmark (181 Memories)
+## Measuring output
 
-Measured using [`bench/benchmark.sh`](./bench/benchmark.sh) against a 181-note static `AGENTS_KNOWLEDGE.md` file (53.6 KB):
+The static notes produced 53,602 bytes, targeted grep produced 112 and the verified file context produced 397. A targeted grep can be smaller when you know the exact phrase. Context also checks whether the anchored code changed.
 
-| Operation | Latency | Output Size | Est. Tokens (~4B/tok) | Savings |
-| --- | --- | --- | --- | --- |
-| Before: `cat AGENTS_KNOWLEDGE.md` | 7 ms | 53,601 bytes | ~13,401 tokens | baseline |
-| After: `repo-mem context src/billing.rs --json` | **10 ms** | **396 bytes** | **~99 tokens** | **99.3% fewer tokens (135.4x)** |
-| After: `repo-mem recall --query 'Stripe cents' --json` | **10 ms** | **410 bytes** | **~103 tokens** | **99.2% fewer tokens (130.1x)** |
-| After: `repo-mem audit --json` (181 memories) | **11 ms** | 66 bytes | ~17 tokens | Live staleness audit |
+These are sample output sizes from a macOS release build. The scripts use Python 3 to measure elapsed time and bytes, check exit codes and estimate tokens at four bytes each. Measure full tasks separately to evaluate cost or success rates. [Earlier measurements](https://github.com/edumntg/repo-mem/blob/b7a59b32ed2d44fdac1a4347dc531eb6fa97cd68/README.md#benchmarks-before-vs-after)
 
 ## Installation
 
-Requires Rust (`rustc` / `cargo` 1.75+). SQLite3 (with FTS5) and all `tree-sitter` grammars are compiled statically into the binary.
+Requires a current stable Rust toolchain. SQLite3 (with FTS5) and all `tree-sitter` grammars are compiled statically into the binary.
 
 ```bash
 git clone https://github.com/edumntg/repo-mem.git
@@ -77,6 +68,7 @@ repo-mem add --id billing-cents --kind invariant \
 
 # 2. Pre-edit context check before modifying a file or directory
 repo-mem context src/billing.rs --budget-tokens 400 --json
+repo-mem context 'src/billing.rs#BillingService::charge_card' --fresh-only --budget-tokens 200 --json
 
 # 3. Ranked BM25 recall across the repository
 repo-mem recall --query "Stripe cents" --fresh-only --budget-tokens 400 --json
