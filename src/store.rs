@@ -401,8 +401,7 @@ impl MemoryStore {
         )
     }
 
-    /// Retrieve all memories anchored to a specific file, directory prefix, or symbol inside that path,
-    /// plus global (`anchor_kind = 'none'`) invariants if space remains.
+    /// Resolve paths literally, with a bare-symbol fallback when no path matches.
     pub fn context_for_target(
         &self,
         target: &str,
@@ -421,15 +420,21 @@ impl MemoryStore {
         let is_root = norm_path.is_empty() || norm_path == ".";
         // instr performs literal, case-sensitive prefix matching, even for '%' and '_'.
         let dir_prefix = format!("{}/", norm_path);
+        let allow_bare = sym_filter.is_none()
+            && !target.contains('/')
+            && !self.repo_root.join(&norm_path).exists();
 
         let mut stmt = self.conn.prepare(
             "SELECT id, kind, title, body, tags, anchor_raw, anchor_kind, file_path, symbol_id,
                     start_line, end_line, sig_hash, content_hash, recorded_signature, git_commit, updated_at
              FROM memories
              WHERE ?3 OR file_path = ?1 OR instr(file_path, ?2) = 1
+                OR (?4 AND symbol_id = ?1 AND NOT EXISTS (
+                     SELECT 1 FROM memories WHERE file_path = ?1 OR instr(file_path, ?2) = 1
+                ))
              ORDER BY updated_at DESC, id ASC",
         )?;
-        let rows = stmt.query_map(params![norm_path, dir_prefix, is_root], |r| {
+        let rows = stmt.query_map(params![norm_path, dir_prefix, is_root, allow_bare], |r| {
             Ok((row_to_record(r)?, None))
         })?;
         let mut candidates: Vec<(MemoryRecord, Option<f64>)> =

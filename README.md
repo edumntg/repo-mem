@@ -25,7 +25,7 @@ AI coding agents suffer from a severe memory paradox across sessions, subagents,
 
 ## Current behavior
 
-`context path#symbol` now checks both the path and the symbol. Directory prefixes are literal, including `_` and `%`. Qualified suffixes respect `.` and `::` boundaries. Use `context .` for the whole repository.
+`context path#symbol` now checks both the path and the symbol. Directory prefixes are literal, including `_` and `%`. Qualified suffixes respect `.` and `::` boundaries. Use `context .` for the whole repository. A bare symbol such as `context charge` searches across files when no matching path exists.
 
 `--budget-tokens` uses four bytes per estimated token for serialized records, including escaped text and tags. An oversized record is skipped even in first place. Check `truncated` before interpreting an empty result. Freshness tracks the anchor itself, so changes in dependencies still need review.
 

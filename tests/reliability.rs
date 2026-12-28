@@ -47,6 +47,9 @@ fn context_scopes_symbols_and_treats_directory_names_literally() {
     for folder in ["a_b", "a%b"] {
         assert_eq!(call(root, &["context", folder])["total_matches"], 2);
     }
+    assert_eq!(call(root, &["context", "charge"])["total_matches"], 3);
+    fs::create_dir(root.join("charge")).unwrap();
+    assert_eq!(call(root, &["context", "charge"])["total_matches"], 0);
     let item = call(root, &["context", "a_b/api.py#charge"]);
     assert_eq!(item["total_matches"], 1);
     assert_eq!(item["memories"][0]["anchor"], "a_b/api.py#charge");
